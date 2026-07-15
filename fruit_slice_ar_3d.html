@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Fruit Slice AR 3D</title>
+    
+    <!-- โหลดไลบรารี 3D และ AI -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <!-- เพิ่ม Tone.js สำหรับสร้างเสียงสังเคราะห์ -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Kanit:wght@400;700;900&display=swap');
+
+        body, html { 
+            margin: 0; padding: 0; overflow: hidden; width: 100%; height: 100%; 
+            background-color: #2c1a0a; 
+            background-image: url('https://images.unsplash.com/photo-1546484396-fb3fc6f95f98?auto=format&fit=crop&q=80&w=2070'); /* พื้นหลังลายไม้ */
+            background-size: cover;
+            background-position: center;
+            font-family: 'Kanit', sans-serif; 
+            touch-action: none;
+        }
+        
+        .input_video {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            z-index: 0;
+            transform: scaleX(-1);
+            filter: brightness(0.8) contrast(1.2);
+            opacity: 0.2; /* หรี่แสงกล้องลงเพื่อให้ลายไม้เด่นขึ้น แต่ยังพอมองเห็นตำแหน่งมือ */
+        }
+        
+        #canvas-container {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        #trail-canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 15;
+            pointer-events: none;
+            mix-blend-mode: screen;
+        }
+
+        /* Glassmorphism UI */
+        .glass-panel {
+            background: rgba(20, 20, 20, 0.4);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+        }
+
+        .hud-badge {
+            background: linear-gradient(135deg, rgba(255,255,255,0.1), rgba(255,255,255,0));
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,0.2);
+            border-radius: 1rem;
+            padding: 0.5rem 1.5rem;
+            color: white;
+            font-weight: bold;
+            font-size: 1.5rem;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+        }
+
+        .combo-text {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 5rem;
+            font-weight: 900;
+            color: transparent;
+            background-clip: text;
+            -webkit-background-clip: text;
+            background-image: linear-gradient(to bottom right, #facc15, #f97316);
+            filter: drop-shadow(0 0 20px rgba(249, 115, 22, 0.8));
+            opacity: 0;
+            transition: all 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            pointer-events: none;
+            z-index: 30;
+        }
+
+        #loading, #game-over {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 50;
+        }
+
+        .spinner {
+            border: 4px solid rgba(255,255,255,0.1);
+            border-top: 4px solid #34d399;
+            border-radius: 50%;
+            width: 50px; height: 50px;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        
+        .floating { animation: float 6s ease-in-out infinite; }
+        @keyframes float {
+            0% { transform: translateY(0px); }
+            50% { transform: translateY(-20px); }
+            100% { transform: translateY(0px); }
+        }
+
+        .boss-warning-text {
+            position: absolute;
+            top: 40%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 3rem;
+            font-weight: 900;
+            color: #ef4444;
+            text-shadow: 0 0 20px #dc2626, 0 0 40px #991b1b;
+            animation: pulse-warning 0.5s ease-in-out infinite alternate;
+            z-index: 40;
+            display: none;
+            text-align: center;
+            width: 100%;
+            pointer-events: none;
+        }
+        @keyframes pulse-warning {
+            0% { transform: translate(-50%, -50%) scale(1); opacity: 0.8; }
+            100% { transform: translate(-50%, -50%) scale(1.1); opacity: 1; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- กล้องหลัง -->
+    <video class="input_video" autoplay playsinline></video>
+    
+    <!-- Canvas 2D/3D -->
+    <canvas id="trail-canvas"></canvas>
+    <div id="canvas-container"></div>
+
+    <!-- เมนูหลัก -->
+    <div id="main-menu" class="absolute top-0 left-0 w-full h-full bg-black/60 z-40 flex flex-col justify-center items-center backdrop-blur-md" style="display: none;">
+        <h1 class="text-6xl md:text-8xl font-black mb-8 text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-400 uppercase tracking-widest drop-shadow-2xl text-center floating">Fruit Slice<br>AR</h1>
+        <p class="text-2xl text-white mb-10 font-bold drop-shadow-md">เลือกความยากเพื่อเริ่มเกม</p>
+        <div class="flex flex-col gap-5 w-72">
+            <button onclick="startGame('easy')" class="px-6 py-4 bg-gradient-to-r from-green-400 to-green-500 hover:from-green-500 hover:to-green-600 text-white font-bold rounded-2xl text-2xl shadow-[0_0_20px_rgba(74,222,128,0.5)] transition-all transform hover:scale-105 active:scale-95 border-2 border-green-300/50">ง่าย (Easy)</button>
+            <button onclick="startGame('normal')" class="px-6 py-4 bg-gradient-to-r from-yellow-400 to-orange-500 hover:from-yellow-500 hover:to-orange-600 text-white font-bold rounded-2xl text-2xl shadow-[0_0_20px_rgba(250,204,21,0.5)] transition-all transform hover:scale-105 active:scale-95 border-2 border-yellow-300/50">ปกติ (Normal)</button>
+            <button onclick="startGame('nightmare')" class="px-6 py-4 bg-gradient-to-r from-red-500 to-purple-600 hover:from-red-600 hover:to-purple-700 text-white font-bold rounded-2xl text-2xl shadow-[0_0_20px_rgba(239,68,68,0.5)] transition-all transform hover:scale-105 active:scale-95 border-2 border-red-300/50">ฝันร้าย (Nightmare)</button>
+        </div>
+    </div>
+
+    <!-- UI ในเกม -->
+    <div id="ui-layer" class="p-4 md:p-8 relative" style="display: none;">
+        <div class="flex justify-between w-full relative">
+            <div class="hud-badge flex items-center gap-2">
+                <span class="text-emerald-400 text-2xl">★</span>
+                <span id="score-display">0</span>
+            </div>
+            
+            <div class="absolute left-1/2 top-0 transform -translate-x-1/2">
+                <div class="hud-badge flex items-center gap-2 border-b-4 border-b-cyan-400">
+                    <span class="text-cyan-400">⏱</span>
+                    <span id="time-display">60</span>
+                </div>
+            </div>
+
+            <div class="hud-badge flex items-center gap-2 tracking-widest text-red-500" id="lives-display">
+                ❤️❤️❤️
+            </div>
+        </div>
+        <div id="combo-display" class="combo-text">Combo x2!</div>
+        
+        <div id="boss-warning" class="boss-warning-text">
+            ⚠️ WARNING ⚠️<br>
+            <span class="text-4xl text-yellow-400 drop-shadow-[0_0_15px_rgba(250,204,21,1)]">GIANT DURIAN INCOMING!</span>
+        </div>
+    </div>
+
+    <!-- หน้าต่างโหลด -->
+    <div id="loading" class="bg-black/90 flex flex-col justify-center items-center backdrop-blur-xl">
+        <div class="spinner mb-6"></div>
+        <div class="text-2xl text-white font-bold mb-2">กำลังเชื่อมต่อ AI & AR...</div>
+        <div class="text-emerald-400 font-medium animate-pulse">(กรุณาอนุญาตให้ใช้งานกล้อง)</div>
+    </div>
+
+    <!-- หน้าต่างจบเกม -->
+    <div id="game-over" style="display: none;" class="bg-black/80 flex-col justify-center items-center backdrop-blur-md">
+        <div class="glass-panel p-10 md:p-16 rounded-3xl flex flex-col items-center border border-red-500/30 shadow-[0_0_50px_rgba(239,68,68,0.2)] transform scale-100 transition-all">
+            <h1 class="text-6xl md:text-8xl font-black mb-4 text-transparent bg-clip-text bg-gradient-to-br from-red-500 to-orange-400 uppercase tracking-widest drop-shadow-2xl">Game Over</h1>
+            <p class="text-3xl text-gray-200 mb-10 font-bold" id="final-score">คะแนนรวม: 0</p>
+            <div class="flex gap-4">
+                <button onclick="startGame(currentMode)" class="px-8 py-4 bg-gradient-to-r from-emerald-400 to-teal-500 hover:from-emerald-500 hover:to-teal-600 text-white font-bold rounded-full text-xl shadow-[0_0_20px_rgba(52,211,153,0.6)] transition-all transform hover:scale-105 active:scale-95 ring-4 ring-emerald-400/30">
+                    ✨ เล่นอีกครั้ง
+                </button>
+                <button onclick="returnToMenu()" class="px-8 py-4 bg-gray-600 hover:bg-gray-700 text-white font-bold rounded-full text-xl shadow-[0_0_20px_rgba(0,0,0,0.5)] transition-all transform hover:scale-105 active:scale-95 border-2 border-gray-400">
+                    🏠 กลับหน้าหลัก
+                </button>
+            </div>
+        </div>
+    </div>
+
+<script>
+    // --- ระบบเสียงสังเคราะห์ (Tone.js) ---
+    let isAudioInitialized = false;
+    let bladeSynth, juiceSynth, bombSynth;
+
+    async function initTone() {
+        if(isAudioInitialized) return;
+        await Tone.start();
+        
+        // เสียงดาบฟันอากาศ (Swoosh) คมๆ สั้นๆ
+        bladeSynth = new Tone.NoiseSynth({
+            noise: { type: "white" },
+            envelope: { attack: 0.005, decay: 0.1, sustain: 0, release: 0.1 }
+        }).toDestination();
+        bladeSynth.volume.value = 10; 
+
+        // ใช้ PolySynth เพื่อให้เสียงซ้อนทับกันได้เวลาฟันรัวๆ จะได้มีเสียงทุกครั้งที่ฟัน
+        // ใช้ FMSynth เพื่อจำลองเสียงน้ำผลไม้กระจาย (Juicy Splat)
+        juiceSynth = new Tone.PolySynth(Tone.FMSynth, {
+            harmonicity: 1.5,
+            modulationIndex: 3.5,
+            oscillator: { type: "sine" },
+            modulation: { type: "triangle" },
+            envelope: { attack: 0.01, decay: 0.25, sustain: 0, release: 0.1 }
+        }).toDestination();
+        juiceSynth.volume.value = 20; // ปรับให้ดังชัดเจนสุดๆ
+
+        // เสียงระเบิดต่ำๆ แน่นๆ
+        bombSynth = new Tone.MembraneSynth({
+            pitchDecay: 0.1,
+            octaves: 3,
+            oscillator: { type: "square" },
+            envelope: { attack: 0.01, decay: 0.8, sustain: 0.1, release: 1 }
+        }).toDestination();
+        bombSynth.volume.value = 15; 
+
+        isAudioInitialized = true;
+    }
+
+    // ฟังก์ชันเล่นเสียงฟัน
+    function playSlashSound() {
+        if(!isAudioInitialized) return;
+        
+        // เสียงสับอากาศ
+        bladeSynth.triggerAttackRelease("32n");
+        
+        // สุ่มโน้ตเสียงความฉ่ำ เพื่อให้ฟันแต่ละลูกเสียงมีความใสต่างกันเล็กน้อย (ซ้อนทับกันได้)
+        const notes = ["C5", "E5", "G5", "C6"];
+        const randomNote = notes[Math.floor(Math.random() * notes.length)];
+        
+        // เสียงเนื้อผลไม้แตกฉ่ำๆ ตามมาติดๆ
+        juiceSynth.triggerAttackRelease(randomNote, "16n", Tone.now() + 0.01);
+    }
+
+    // ฟังก์ชันเล่นเสียงระเบิด
+    function playBombSound() {
+        if(!isAudioInitialized) return;
+        bombSynth.triggerAttackRelease("C1", "2n");
+    }
+
+    let score = 0;
+    let lives = 3;
+    let time = 60;
+    let isGameOver = false;
+    let isPlaying = false;
+    let currentMode = 'normal';
+    
+    let nextBossScore = 150; // บอสจะมาเมื่อคะแนนถึง 150, 300, 450...
+    let bossActive = false;
+    
+    // โหมดความยาก (ปรับเพิ่มความเร็วแล้ว)
+    const GAME_MODES = {
+        'easy': { 
+            bombChance: 0.05, 
+            spawnMin: 800, spawnMax: 1600,
+            forceMin: 0.09, forceMax: 0.16,
+            gravity: 0.0014,
+            pointsMulti: 1
+        },
+        'normal': { 
+            bombChance: 0.15, 
+            spawnMin: 400, spawnMax: 800,
+            forceMin: 0.18, forceMax: 0.33,
+            gravity: 0.0056,
+            pointsMulti: 2
+        },
+        'nightmare': { 
+            bombChance: 0.35, 
+            spawnMin: 150, spawnMax: 300,
+            forceMin: 0.3, forceMax: 0.45,
+            gravity: 0.012,
+            pointsMulti: 5
+        }
+    };
+
+    const uiScore = document.getElementById('score-display');
+    const uiLives = document.getElementById('lives-display');
+    const uiTime = document.getElementById('time-display');
+    const uiCombo = document.getElementById('combo-display');
+    const gameOverScreen = document.getElementById('game-over');
+    
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.z = 5;
+
+    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // ช่วยเรื่อง Performance
+    container.appendChild(renderer.domElement);
+
+    // แสงสว่าง
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+    dirLight.position.set(2, 10, 5);
+    scene.add(dirLight);
+
+    // ฝุ่นละอองประดับฉาก 3D
+    const dustGeo = new THREE.BufferGeometry();
+    const dustCount = 100;
+    const dustPos = new Float32Array(dustCount * 3);
+    for(let i=0; i<dustCount * 3; i++) {
+        dustPos[i] = (Math.random() - 0.5) * 20;
+    }
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    const dustMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.05, transparent: true, opacity: 0.3 });
+    const dustMesh = new THREE.Points(dustGeo, dustMat);
+    scene.add(dustMesh);
+
+    // ตัวแปรเก็บผลไม้และเอฟเฟกต์
+    const activeFruits = [];
+    const particles = [];
+    let fruitIdCounter = 0; // ID เพื่ออ้างอิงตอนฟัน
+    
+    // ตั้งค่าผลไม้ให้สมจริงมากขึ้น: เปลือก (outer), เนื้อ (inner), รัศมี, การยืด-หดรูปทรง (scale)
+    const FRUIT_TYPES = [
+        { name: 'แตงโม', outer: 0x1a7332, inner: 0xef4444, radius: 0.45, scale: [1, 1.2, 1], points: 15 },
+        { name: 'ส้ม', outer: 0xf97316, inner: 0xfcd34d, radius: 0.35, scale: [1, 0.95, 1], points: 10 },
+        { name: 'แอปเปิ้ล', outer: 0xdc2626, inner: 0xfef08a, radius: 0.38, scale: [1, 0.9, 1], points: 20 },
+        { name: 'มะพร้าว', outer: 0x451a03, inner: 0xffffff, radius: 0.4, scale: [1, 1, 1], points: 25 },
+        { name: 'เลม่อน', outer: 0xfacc15, inner: 0xfef9c3, radius: 0.3, scale: [0.9, 1.3, 0.9], points: 30 }
+    ];
+    const bombColor = 0x111111;
+
+    function spawnFruit() {
+        if (!isPlaying || isGameOver) return;
+
+        // ตรวจสอบเงื่อนไขการเรียกบอส
+        if (score >= nextBossScore && !bossActive) {
+            spawnBoss();
+            return; // หยุดเสกผลไม้ปกติชั่วคราว
+        }
+
+        const mode = GAME_MODES[currentMode];
+        const isBomb = Math.random() < mode.bombChance;
+        
+        const fruitGroupId = fruitIdCounter++;
+        const meshGroup = new THREE.Group();
+        meshGroup.userData = { fruitId: fruitGroupId, isBomb: isBomb };
+        
+        let color, pointValue, fruitDef;
+
+        if (isBomb) {
+            color = bombColor;
+            pointValue = 0;
+            
+            // ตัวระเบิด
+            const geo = new THREE.SphereGeometry(0.38, 32, 32);
+            const mat = new THREE.MeshPhongMaterial({ color: bombColor, shininess: 80 });
+            const body = new THREE.Mesh(geo, mat);
+            body.userData.fruitId = fruitGroupId;
+            
+            // จุกเหล็กด้านบน
+            const capGeo = new THREE.CylinderGeometry(0.1, 0.15, 0.1);
+            const capMat = new THREE.MeshPhongMaterial({ color: 0x333333 });
+            const cap = new THREE.Mesh(capGeo, capMat);
+            cap.position.y = 0.35;
+            cap.userData.fruitId = fruitGroupId;
+            
+            // สายชนวนชี้ออก
+            const fuseGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.25);
+            const fuseMat = new THREE.MeshBasicMaterial({ color: 0x884400 });
+            const fuse = new THREE.Mesh(fuseGeo, fuseMat);
+            fuse.position.set(0.05, 0.45, 0);
+            fuse.rotation.z = -0.3;
+            fuse.userData.fruitId = fruitGroupId;
+            
+            // ประกายไฟกระพริบตรงปลายชนวน
+            const sparkGeo = new THREE.IcosahedronGeometry(0.06, 0);
+            const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffaa00 });
+            const spark = new THREE.Mesh(sparkGeo, sparkMat);
+            spark.position.set(0.12, 0.55, 0);
+            spark.userData = { fruitId: fruitGroupId, isSpark: true };
+            
+            meshGroup.add(body, cap, fuse, spark);
+        } else {
+            fruitDef = FRUIT_TYPES[Math.floor(Math.random() * FRUIT_TYPES.length)];
+            color = fruitDef.outer;
+            pointValue = fruitDef.points * mode.pointsMulti;
+            meshGroup.userData.fruitDef = fruitDef;
+            
+            const geo = new THREE.SphereGeometry(fruitDef.radius, 32, 32);
+            const mat = new THREE.MeshPhongMaterial({ color: color, shininess: 40 });
+            const body = new THREE.Mesh(geo, mat);
+            body.scale.set(...fruitDef.scale);
+            body.userData.fruitId = fruitGroupId;
+            
+            // เพิ่มก้านสีน้ำตาลให้บางชนิด เพื่อความสมจริง
+            if (['แอปเปิ้ล', 'ส้ม'].includes(fruitDef.name)) {
+                const stemGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.15);
+                const stemMat = new THREE.MeshPhongMaterial({ color: 0x4a3f35 });
+                const stem = new THREE.Mesh(stemGeo, stemMat);
+                stem.position.y = fruitDef.radius * fruitDef.scale[1];
+                stem.userData.fruitId = fruitGroupId;
+                meshGroup.add(stem);
+            }
+            
+            meshGroup.add(body);
+        }
+
+        meshGroup.position.x = (Math.random() - 0.5) * 6;
+        meshGroup.position.y = -4;
+        meshGroup.position.z = (Math.random() - 0.5) * 2;
+
+        scene.add(meshGroup);
+
+        const fruitObj = {
+            mesh: meshGroup,
+            isBomb: isBomb,
+            color: color,
+            fruitDef: fruitDef,
+            scoreValue: pointValue,
+            velocity: {
+                x: (Math.random() - 0.5) * 0.08,
+                y: mode.forceMin + Math.random() * (mode.forceMax - mode.forceMin),
+                z: 0
+            },
+            rotSpeed: {
+                x: Math.random() * 0.1,
+                y: Math.random() * 0.1,
+                z: Math.random() * 0.1
+            }
+        };
+
+        activeFruits.push(fruitObj);
+
+        const nextSpawn = mode.spawnMin + Math.random() * (mode.spawnMax - mode.spawnMin);
+        setTimeout(spawnFruit, nextSpawn);
+    }
+
+    function spawnBoss() {
+        bossActive = true;
+        
+        // แสดง UI เตือนบอส
+        const warning = document.getElementById('boss-warning');
+        warning.style.display = 'block';
+        setTimeout(() => { warning.style.display = 'none'; }, 2500);
+
+        const fruitGroupId = fruitIdCounter++;
+        const meshGroup = new THREE.Group();
+        meshGroup.userData = { fruitId: fruitGroupId, isBoss: true };
+        
+        // โมเดลทุเรียนทองคำยักษ์ (บอส)
+        const geo = new THREE.SphereGeometry(0.8, 32, 32);
+        const mat = new THREE.MeshPhongMaterial({ color: 0xffd700, shininess: 100 });
+        const body = new THREE.Mesh(geo, mat);
+        body.userData.fruitId = fruitGroupId;
+        meshGroup.add(body);
+
+        // สร้างหนามแหลมรอบๆ ทุเรียน
+        const spikeGeo = new THREE.ConeGeometry(0.15, 0.4, 8);
+        const spikeMat = new THREE.MeshPhongMaterial({ color: 0xdaa520 });
+        for(let i = 0; i < 50; i++) {
+            const spike = new THREE.Mesh(spikeGeo, spikeMat);
+            const phi = Math.acos( -1 + (2 * i) / 50 );
+            const theta = Math.sqrt(50 * Math.PI) * phi;
+            
+            spike.position.setFromSphericalCoords(0.8, phi, theta);
+            spike.lookAt(0, 0, 0);
+            spike.rotation.x -= Math.PI / 2; // ชี้ปลายแหลมออกด้านนอก
+            spike.userData.fruitId = fruitGroupId;
+            meshGroup.add(spike);
+        }
+
+        meshGroup.position.x = (Math.random() - 0.5) * 2; // เกิดกลางๆ จอ
+        meshGroup.position.y = -5;
+        meshGroup.position.z = 0;
+        scene.add(meshGroup);
+
+        const mode = GAME_MODES[currentMode];
+        const bossObj = {
+            mesh: meshGroup,
+            isBomb: false,
+            isBoss: true,
+            hp: 8, // ต้องฟัน 8 ครั้งถึงจะตาย
+            color: 0xffea00,
+            scoreValue: 200,
+            velocity: {
+                x: 0,
+                y: mode.forceMax * 0.9, // ดันขึ้นสูงๆ
+                z: 0
+            },
+            rotSpeed: { x: 0.02, y: 0.05, z: 0.01 }
+        };
+
+        activeFruits.push(bossObj);
+    }
+
+    function createSplash(position, color, isBomb = false) {
+        const pCount = isBomb ? 50 : 25;
+        const pGeo = new THREE.BoxGeometry(0.06, 0.06, 0.06);
+        const pMat = new THREE.MeshBasicMaterial({ color: color });
+        
+        for (let i = 0; i < pCount; i++) {
+            const p = new THREE.Mesh(pGeo, pMat);
+            p.position.copy(position);
+            scene.add(p);
+            
+            particles.push({
+                mesh: p,
+                velocity: {
+                    x: (Math.random() - 0.5) * (isBomb ? 0.5 : 0.3),
+                    y: (Math.random() - 0.5) * (isBomb ? 0.5 : 0.3),
+                    z: (Math.random() - 0.5) * (isBomb ? 0.5 : 0.3)
+                },
+                life: 1.0,
+                isHalf: false
+            });
+        }
+    }
+
+    function createHalfFruits(position, fruitDef, velocity) {
+        const createHalf = (isLeft) => {
+            const group = new THREE.Group();
+            
+            // เปลือก (ครึ่งวงกลม)
+            const shellGeo = new THREE.SphereGeometry(fruitDef.radius, 32, 32, 0, Math.PI);
+            const shellMat = new THREE.MeshPhongMaterial({ color: fruitDef.outer, side: THREE.DoubleSide });
+            const shell = new THREE.Mesh(shellGeo, shellMat);
+            shell.scale.set(...fruitDef.scale);
+            
+            // เนื้อผลไม้ (หน้าตัด)
+            const coreGeo = new THREE.CircleGeometry(fruitDef.radius, 32);
+            const coreMat = new THREE.MeshPhongMaterial({ color: fruitDef.inner, side: THREE.DoubleSide });
+            const core = new THREE.Mesh(coreGeo, coreMat);
+            core.scale.set(fruitDef.scale[2], fruitDef.scale[1], 1); 
+            core.rotation.y = Math.PI / 2; // หมุนปิดหน้าตัด
+
+            group.add(shell, core);
+            
+            // ถ้าระบุเป็นซีกอีกด้าน ให้หมุนหน้าไปทางตรงข้าม
+            if (!isLeft) group.rotation.y = Math.PI;
+            
+            return group;
+        };
+
+        for(let i=0; i<2; i++) {
+            const half = createHalf(i === 0);
+            half.position.copy(position);
+            half.position.x += (i === 0 ? -0.1 : 0.1);
+            scene.add(half);
+            
+            particles.push({
+                mesh: half,
+                velocity: {
+                    x: velocity.x + (i===0 ? -0.05 : 0.05),
+                    y: velocity.y + 0.02,
+                    z: velocity.z + (Math.random() - 0.5) * 0.05
+                },
+                rotSpeed: { x: Math.random()*0.1, y: Math.random()*0.1, z: Math.random()*0.1 },
+                life: 1.5,
+                isHalf: true
+            });
+        }
+    }
+
+    const videoElement = document.getElementsByClassName('input_video')[0];
+    const trailCanvas = document.getElementById('trail-canvas');
+    const ctx = trailCanvas.getContext('2d');
+    
+    trailCanvas.width = window.innerWidth;
+    trailCanvas.height = window.innerHeight;
+
+    let fingerPositions = [];
+    let fingerVelocity = 0;
+    let lastFingerPos = null;
+
+    const hands = new Hands({locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+    }});
+    
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 0, // 0 ไวสุด เหมาะกับมือถือ
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+
+    hands.onResults(onResults);
+
+    function onResults(results) {
+        if (!isPlaying) return;
+
+        ctx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const indexFinger = results.multiHandLandmarks[0][8];
+            const screenX = (1 - indexFinger.x) * trailCanvas.width; 
+            const screenY = indexFinger.y * trailCanvas.height;
+            const currentPos = { x: screenX, y: screenY };
+
+            if (lastFingerPos) {
+                const dx = currentPos.x - lastFingerPos.x;
+                const dy = currentPos.y - lastFingerPos.y;
+                fingerVelocity = Math.sqrt(dx*dx + dy*dy);
+            }
+            lastFingerPos = currentPos;
+
+            fingerPositions.push(currentPos);
+            if (fingerPositions.length > 8) fingerPositions.shift();
+
+            // วาดเส้นแสงดาบ
+            if (fingerPositions.length > 1) {
+                ctx.beginPath();
+                ctx.moveTo(fingerPositions[0].x, fingerPositions[0].y);
+                for (let i = 1; i < fingerPositions.length; i++) {
+                    // ใช้ Quadratic curve ทำให้เส้นโค้งสวยขึ้น
+                    const xc = (fingerPositions[i].x + fingerPositions[i-1].x) / 2;
+                    const yc = (fingerPositions[i].y + fingerPositions[i-1].y) / 2;
+                    ctx.quadraticCurveTo(fingerPositions[i-1].x, fingerPositions[i-1].y, xc, yc);
+                }
+                ctx.lineTo(currentPos.x, currentPos.y);
+                
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                
+                if(fingerVelocity > 15) {
+                    ctx.lineWidth = 12;
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+                    ctx.shadowBlur = 20;
+                    ctx.shadowColor = '#06b6d4'; // Cyan glow
+                } else {
+                    ctx.lineWidth = 4;
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+                    ctx.shadowBlur = 0;
+                }
+                ctx.stroke();
+            }
+
+            // ตรวจจับการฟัน (เมื่อสะบัดนิ้วเร็วพอ)
+            if (fingerVelocity > 15) { 
+                const mouse3D = new THREE.Vector2();
+                mouse3D.x = (screenX / window.innerWidth) * 2 - 1;
+                mouse3D.y = -(screenY / window.innerHeight) * 2 + 1;
+
+                const raycaster = new THREE.Raycaster();
+                raycaster.setFromCamera(mouse3D, camera);
+                raycaster.params.Mesh.threshold = 0.5;
+
+                // ตรวจการชนกับ Group Object ทั้งหมด
+                const fruitGroups = activeFruits.map(f => f.mesh);
+                const intersects = raycaster.intersectObjects(fruitGroups, true); 
+
+                if (intersects.length > 0) {
+                    const hitMesh = intersects[0].object;
+                    const hitId = hitMesh.userData.fruitId;
+                    
+                    if (hitId !== undefined) {
+                        const fruitIndex = activeFruits.findIndex(f => f.mesh.userData.fruitId === hitId);
+                        
+                        if (fruitIndex > -1) {
+                            const hitFruit = activeFruits[fruitIndex];
+                            const groupMesh = hitFruit.mesh;
+                            
+                            if (hitFruit.isBomb) {
+                                playBombSound(); // เล่นเสียงระเบิด
+                                createSplash(groupMesh.position, 0xff0000, true);
+                                createSplash(groupMesh.position, 0xffaa00, true); // ระเบิดไฟลุก
+                                lives--;
+                                updateHUD();
+                                
+                                // Screen Shake & Red Flash
+                                document.body.style.backgroundColor = 'rgba(255,0,0,0.5)';
+                                setTimeout(() => { document.body.style.backgroundColor = 'transparent'; }, 150);
+                                
+                                if (lives <= 0) endGame();
+                                
+                                scene.remove(groupMesh);
+                                activeFruits.splice(fruitIndex, 1);
+                                
+                            } else if (hitFruit.isBoss) {
+                                const now = performance.now();
+                                // ป้องกันการฟันรัวในเสี้ยววินาที (100ms I-frame)
+                                if (hitFruit.invulnerableUntil && now < hitFruit.invulnerableUntil) return;
+                                
+                                playSlashSound(); // เล่นเสียงมีดฟันบอส
+                                hitFruit.hp--;
+                                hitFruit.invulnerableUntil = now + 100;
+                                
+                                // เอฟเฟกต์สะเก็ดกระเด็นเล็กน้อยตอนโดนฟัน
+                                createSplash(groupMesh.position, 0xffffff, false);
+                                
+                                // บอสกระพริบเมื่อโดนโจมตี
+                                groupMesh.children[0].material.emissive.setHex(0x555555);
+                                setTimeout(() => {
+                                    if (groupMesh && groupMesh.children[0] && groupMesh.children[0].material) {
+                                        groupMesh.children[0].material.emissive.setHex(0x000000);
+                                    }
+                                }, 80);
+                                
+                                // ทำให้ลอยชะงักอยู่ในอากาศเมื่อโดนฟัน (Juggle effect)
+                                hitFruit.velocity.y += 0.015;
+                                
+                                if (hitFruit.hp <= 0) {
+                                    // บอสตาย
+                                    createSplash(groupMesh.position, 0xffea00, true); // สาดใหญ่พิเศษ (ใช้โหมดระเบิดแต่สีทอง)
+                                    createSplash(groupMesh.position, 0xffffff, true);
+                                    
+                                    score += hitFruit.scoreValue;
+                                    bossActive = false;
+                                    nextBossScore = score + 150; // อัปเดตคะแนนเป้าหมายเพื่อเรียกบอสตัวถัดไป
+                                    updateHUD();
+                                    
+                                    showCombo("BOSS K.O. +200!!");
+                                    
+                                    scene.remove(groupMesh);
+                                    activeFruits.splice(fruitIndex, 1);
+                                    
+                                    // เรียกผลไม้ปกติกลับมา
+                                    setTimeout(spawnFruit, 500);
+                                }
+                            } else {
+                                playSlashSound(); // เล่นเสียงมีดฟันผลไม้ปกติ
+                                // น้ำผลไม้สาดด้วยสีเนื้อใน
+                                createSplash(groupMesh.position, hitFruit.fruitDef.inner);
+                                // แยก 2 ซีกเปิดให้เห็นเนื้อ
+                                createHalfFruits(groupMesh.position, hitFruit.fruitDef, hitFruit.velocity);
+                                
+                                score += hitFruit.scoreValue;
+                                updateHUD();
+                                
+                                if(fingerVelocity > 50) showCombo("Great!");
+                                else if(Math.random() > 0.8) showCombo("Combo!");
+                                
+                                scene.remove(groupMesh);
+                                activeFruits.splice(fruitIndex, 1);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (fingerPositions.length > 0) fingerPositions.shift();
+            lastFingerPos = null;
+            fingerVelocity = 0;
+        }
+    }
+
+    function updateHUD() {
+        uiScore.innerText = score;
+        let hearts = "";
+        for(let i=0; i<lives; i++) hearts += "❤️";
+        uiLives.innerText = hearts;
+    }
+
+    function showCombo(text) {
+        uiCombo.innerText = text;
+        uiCombo.style.opacity = 1;
+        uiCombo.style.transform = `translate(-50%, -50%) scale(${1 + Math.random()*0.5})`;
+        setTimeout(() => {
+            uiCombo.style.opacity = 0;
+            uiCombo.style.transform = `translate(-50%, -50%) scale(0.8)`;
+        }, 600);
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        dustMesh.rotation.y += 0.0005;
+        dustMesh.rotation.x += 0.0002;
+
+        if (isPlaying && !isGameOver) {
+            const mode = GAME_MODES[currentMode];
+
+            for (let i = activeFruits.length - 1; i >= 0; i--) {
+                let fruit = activeFruits[i];
+                
+                if (fruit.isBoss) {
+                    fruit.velocity.y -= (mode.gravity * 0.4); // บอสจะหนักแต่ตกช้ากว่า เพื่อให้ผู้เล่นมีเวลาฟัน 8 ที
+                } else {
+                    fruit.velocity.y -= mode.gravity; 
+                }
+                
+                fruit.mesh.position.add(fruit.velocity);
+                fruit.mesh.rotation.x += fruit.rotSpeed.x;
+                fruit.mesh.rotation.y += fruit.rotSpeed.y;
+                fruit.mesh.rotation.z += fruit.rotSpeed.z;
+
+                // แอนิเมชันไฟระเบิดให้กระพริบขู่ผู้เล่น
+                if (fruit.isBomb) {
+                    fruit.mesh.children.forEach(child => {
+                        if (child.userData.isSpark) {
+                            child.scale.setScalar(0.8 + Math.random() * 0.6);
+                            child.material.color.setHex(Math.random() > 0.5 ? 0xffaa00 : 0xff0000); 
+                        }
+                    });
+                }
+
+                if (fruit.mesh.position.y < -5) {
+                    if (fruit.isBoss) {
+                        bossActive = false;
+                        nextBossScore += 100; // ลงโทษ เลื่อนคะแนนเรียกบอสไปอีก
+                        lives--; // พลาดบอส เสีย 1 ชีวิต!
+                        updateHUD();
+                        document.body.style.backgroundColor = 'rgba(255,100,0,0.5)'; // แฟลชส้ม
+                        setTimeout(() => { document.body.style.backgroundColor = 'transparent'; }, 150);
+                        if (lives <= 0) endGame();
+                        
+                        setTimeout(spawnFruit, 1000); // เริ่มผลไม้ปกติใหม่
+                    }
+                    scene.remove(fruit.mesh);
+                    activeFruits.splice(i, 1);
+                }
+            }
+
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                
+                if (p.isHalf) {
+                    p.velocity.y -= (mode.gravity * 1.2); 
+                    p.mesh.position.add(p.velocity);
+                    p.mesh.rotation.x += p.rotSpeed.x;
+                    p.life -= 0.02;
+                } else {
+                    p.velocity.y -= 0.01; 
+                    p.mesh.position.add(p.velocity);
+                    p.mesh.scale.multiplyScalar(0.92);
+                    p.life -= 0.05;
+                }
+
+                if (p.life <= 0) {
+                    scene.remove(p.mesh);
+                    particles.splice(i, 1);
+                }
+            }
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    // ควบคุมเวลา
+    setInterval(() => {
+        if (isPlaying && !isGameOver) {
+            time--;
+            uiTime.innerText = time;
+            if (time <= 10) uiTime.parentElement.classList.add('text-red-500');
+            if (time <= 0) endGame();
+        }
+    }, 1000);
+
+    function endGame() {
+        isGameOver = true;
+        isPlaying = false;
+        gameOverScreen.style.display = 'flex';
+        document.getElementById('final-score').innerText = `คะแนนรวม: ${score}`;
+        document.getElementById('ui-layer').style.display = 'none';
+        
+        activeFruits.forEach(f => scene.remove(f.mesh));
+        activeFruits.length = 0;
+        particles.forEach(p => scene.remove(p.mesh));
+        particles.length = 0;
+        ctx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
+    }
+
+    function startGame(mode) {
+        initTone(); // เริ่มต้นระบบเสียงเมื่อมีการกดปุ่ม
+        currentMode = mode;
+        score = 0;
+        lives = 3;
+        time = 60;
+        isGameOver = false;
+        isPlaying = true;
+        
+        nextBossScore = 150;
+        bossActive = false;
+        document.getElementById('boss-warning').style.display = 'none';
+        
+        uiTime.parentElement.classList.remove('text-red-500');
+        updateHUD();
+        uiTime.innerText = time;
+        
+        document.getElementById('main-menu').style.display = 'none';
+        gameOverScreen.style.display = 'none';
+        document.getElementById('ui-layer').style.display = 'block';
+        
+        spawnFruit();
+    }
+
+    function returnToMenu() {
+        gameOverScreen.style.display = 'none';
+        document.getElementById('main-menu').style.display = 'flex';
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        trailCanvas.width = window.innerWidth;
+        trailCanvas.height = window.innerHeight;
+    }, false);
+
+    // เริ่มต้นระบบกล้อง MediaPipe
+    const cameraUtils = new Camera(videoElement, {
+        onFrame: async () => {
+            await hands.send({image: videoElement});
+        },
+        width: 1280,
+        height: 720
+    });
+
+    cameraUtils.start().then(() => {
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('main-menu').style.display = 'flex'; 
+        animate(); 
+    }).catch(err => {
+        console.error(err);
+        document.getElementById('loading').innerHTML = `
+            <div class="text-red-500 text-3xl font-bold mb-4">ไม่สามารถเข้าถึงกล้องได้</div>
+            <div class="text-white text-xl">กรุณาอนุญาตให้เบราว์เซอร์ใช้งานกล้องแล้วรีเฟรชหน้าเว็บใหม่</div>
+        `;
+    });
+
+</script>
+</body>
+</html>
